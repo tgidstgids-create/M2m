@@ -3,6 +3,7 @@ import asyncio
 import logging
 import sys
 import glob
+import base64
 from telethon import TelegramClient, events
 from telethon.tl.functions.messages import ImportChatInviteRequest, CheckChatInviteRequest
 from telethon.tl.functions.channels import JoinChannelRequest, LeaveChannelRequest
@@ -23,13 +24,13 @@ logging.basicConfig(level=logging.ERROR)
 # 1. CONFIGURATION
 # ==========================================
 
-# Ek Common API ID use karenge sabhi session files load karne ke liye
-# (Kyuki session already bana hua hai, to login ho jayega)
 DEFAULT_API_ID = 33733291
 DEFAULT_API_HASH = "cdf33e1ff6eb07e1a761b65b5e49fe2b"
 
-BOT_TOKEN = '8498097358:AAEJU6axzp8oVA1TiildaooOzIOGcByyduE'
-ADMIN_IDS = [8523926335, 5331031521]
+# Heroku se environment variables lo, nahi to default use karo
+BOT_TOKEN = os.environ.get('BOT_TOKEN', 8498097358:AAEJU6axzp8oVA1TiildaooOzIOGcByyduE')
+ADMIN_IDS = os.environ.get('ADMIN_IDS', '8523926335,5331031521')
+ADMIN_IDS = [int(id.strip()) for id in ADMIN_IDS.split(',')]
 
 SESSION_FOLDER = "sessions"
 if not os.path.exists(SESSION_FOLDER):
@@ -47,7 +48,33 @@ RESET = "\033[0m"
 ACTIVE_CLIENTS = {}
 
 # ==========================================
-# 2. BOT SETUP
+# 2. HEROKU SESSION LOADER
+# ==========================================
+
+async def load_sessions_from_env():
+    """Load sessions from environment variables (for Heroku)"""
+    print(f"{YELLOW}📂 Loading sessions from environment variables...{RESET}")
+    loaded_count = 0
+    
+    for key, value in os.environ.items():
+        if key.startswith('SESSION_'):
+            try:
+                phone = key.replace('SESSION_', '')
+                session_data = base64.b64decode(value)
+                
+                session_path = f"{SESSION_FOLDER}/{phone}.session"
+                with open(session_path, 'wb') as f:
+                    f.write(session_data)
+                
+                print(f"{GREEN}✅ Loaded session for {phone} from env{RESET}")
+                loaded_count += 1
+            except Exception as e:
+                print(f"{RED}❌ Failed to load session {key}: {e}{RESET}")
+    
+    print(f"{CYAN}📊 Total {loaded_count} sessions loaded from environment{RESET}")
+
+# ==========================================
+# 3. BOT SETUP
 # ==========================================
 
 bot = TelegramClient('bot_session', DEFAULT_API_ID, DEFAULT_API_HASH)
@@ -64,8 +91,13 @@ async def refresh_handler(event):
     await refresh_all_clients()
     await event.respond(f"✅ Refresh Complete! {len(ACTIVE_CLIENTS)} IDs Online")
 
+@bot.on(events.NewMessage(pattern='/status'))
+async def status_handler(event):
+    if event.sender_id not in ADMIN_IDS: return
+    await event.respond(f"📊 **Status**\nOnline IDs: {len(ACTIVE_CLIENTS)}")
+
 # ==========================================
-# 3. HELPER FUNCTIONS
+# 4. HELPER FUNCTIONS
 # ==========================================
 
 def parse_link(link):
@@ -112,7 +144,6 @@ async def login_new_account():
             print(f"{RED}❌ Session file already exists for {phone}!{RESET}")
             return
 
-        # Use default API keys for new login too (easier)
         client = TelegramClient(session_path, DEFAULT_API_ID, DEFAULT_API_HASH)
         await client.connect()
         
@@ -130,6 +161,13 @@ async def login_new_account():
         await client(UpdateStatusRequest(offline=False))
         print(f"{GREEN}✅ Account {phone} added and Saved to Folder!{RESET}")
         
+        # Heroku pe hai to session ko env me add karne ka instruction do
+        if 'DYNO' in os.environ:
+            with open(f"{session_path}.session", "rb") as f:
+                session_b64 = base64.b64encode(f.read()).decode()
+            print(f"\n{YELLOW}⚠️ Heroku pe ho! Ye session save kar lo:{RESET}")
+            print(f"{CYAN}heroku config:set SESSION_{phone}=\"{session_b64}\" -a $(heroku apps:info | grep '===' | cut -d' ' -f2){RESET}")
+        
     except Exception as e:
         print(f"{RED}❌ Login failed: {e}{RESET}")
         try:
@@ -145,6 +183,10 @@ async def initialize_all_clients():
     """
     print(f"\n{YELLOW}📂 Scanning 'sessions' folder for accounts...{RESET}")
     
+    # Heroku pe hai to env se sessions load karo
+    if 'DYNO' in os.environ:
+        await load_sessions_from_env()
+    
     # Get all .session files
     session_files = glob.glob(f"{SESSION_FOLDER}/*.session")
     
@@ -156,7 +198,7 @@ async def initialize_all_clients():
     count = 0
     for session_file in session_files:
         try:
-            # Filename se phone number nikalna (e.g., sessions/+91999.session -> +91999)
+            # Filename se phone number nikalna
             filename = os.path.basename(session_file)
             phone = filename.replace(".session", "")
             
@@ -203,7 +245,7 @@ async def keep_online_loop():
         await asyncio.sleep(50)
 
 # ==========================================
-# 4. TASK FUNCTIONS (JOIN, PRO, TEST, LEAVE)
+# 5. TASK FUNCTIONS
 # ==========================================
 
 async def process_termux_join(raw_link, qty):
@@ -415,9 +457,19 @@ async def main():
     await asyncio.gather(*tasks)
 
 if __name__ == "__main__":
-    print(f"{CYAN}🤖 Pro Manager Active (Folder Scan Mode){RESET}")
+    print(f"{CYAN}🤖 Pro Manager Active - Heroku Mode{RESET}")
+    
+    # Heroku pe sessions folder persist karane ke liye
+    if not os.path.exists('sessions'):
+        os.makedirs('sessions')
+    
+    # Heroku environment check
+    if 'DYNO' in os.environ:
+        print(f"{YELLOW}📦 Running on Heroku{RESET}")
+    
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
         print("\nBye!")
-        
+    except Exception as e:
+        print(f"{RED}Error: {e}{RESET}")
